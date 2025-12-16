@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>LLM CANVAS</title>
+    <style></style>
+  </head>
+  <body>
+    <button id="testBtn">Test</button>
+
+    <script type="module">
+      import OpenAI from 'https://esm.sh/openai';
+      import html2canvas from 'https://esm.sh/html2canvas';
+
+      const client = new OpenAI({
+        apiKey: '',
+        dangerouslyAllowBrowser: true,
+      });
+
+      async function screenshot(el = document.documentElement, options = {}) {
+        if (!el) throw new Error("elementToBase64DataUrl: 'el' is required");
+
+        const canvas = await html2canvas(el, {
+          useCORS: true,
+          backgroundColor: null, // keep transparency if possible
+          scale: window.devicePixelRatio || 1,
+          ...options,
+        });
+
+        return canvas.toDataURL("image/png");
+      }
+
+      function getDOM(root = document.documentElement) {
+        const clone = root.cloneNode(true);
+
+        // Remove inline script contents in the clone
+        clone.querySelectorAll("script").forEach((s) => {
+          // Clear any inline JS text, while preserving attributes like src, type, nonce, etc.
+          s.textContent = "";
+        });
+
+        // Use XMLSerializer for consistent serialization (avoids some outerHTML quirks)
+        const serializer = new XMLSerializer();
+        return serializer.serializeToString(clone);
+      }
+
+      async function llm(prompt) {
+        const SYSTEM_PROMPT = ``;
+        // const base64_url = await screenshot();
+
+        const fullPrompt = `
+        ## CURRENT DOM CONTENT
+
+        ${getDOM()}
+
+        ## USER PROMPT
+
+        ${prompt}
+        `;
+
+        const response = await client.responses.create({
+          model: 'gpt-5.2',
+          instructions: SYSTEM_PROMPT,
+          input: [{
+            'role': 'user',
+            'content': [
+              {
+                'type': 'input_text',
+                'text': fullPrompt,
+              },
+              // {
+              //   'type': 'input_image',
+              //   'image_url': base64_url,
+              //   'detail': 'low',
+              // }
+            ]
+          }],
+          reasoning: {
+            effort: 'low',
+            summary: 'auto',
+          },
+          tools: [
+            {
+              'type': 'custom',
+              'name': 'run_js',
+              'description': 'Executes arbitrary JavaScript code in the current tab context.',
+            }
+          ],
+        });
+
+        for (const item of response.output) {
+          if (item.type === 'custom_tool_call') {
+            if (item.name === 'run_js') {
+              console.log('EVAL', item.input);
+              eval(item.input);
+            }
+          }
+        }
+
+        console.log(JSON.stringify(response));
+      }
+
+      document.getElementById('testBtn').addEventListener('click', async (e) => {
+        const input = `
+          ## CURRENT DOM CONTENT
+
+          <html lang="en"><head><title>Example Domain</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{background:#eee;width:60vw;margin:15vh auto;font-family:system-ui,sans-serif}h1{font-size:1.5em}div{opacity:0.8}a:link,a:visited{color:#348}</style></head><body><div><h1>Example Domain</h1><p>This domain is for use in documentation examples without needing permission. Avoid use in operations.</p><p><a href="https://iana.org/domains/example">Learn more</a></p></div>
+          </body></html>
+
+          ## USER PROMPT
+
+          add a "that was easy" button to the dom
+        `;
+        await llm(input);
+      });
+    </script>
+  </body>
+</html>

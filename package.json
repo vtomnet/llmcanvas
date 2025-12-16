@@ -1,0 +1,17 @@
+{
+  "name": "llmcanvas",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "@openai/agents": "^0.3.5",
+    "ai": "^5.0.114",
+    "openai": "^6.14.0"
+  }
+}
