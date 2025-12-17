@@ -5,28 +5,45 @@
     <style></style>
   </head>
   <body>
-    <button id="testBtn">Test</button>
+    <form id="promptForm">
+      <input id="promptInput" name="prompt" type="text" required/>
+      <button type="submit">-></button>
+    </form>
 
     <script type="module">
-      import OpenAI from 'https://esm.sh/openai';
-      import html2canvas from 'https://esm.sh/html2canvas';
+      const TOOLS = {
+        run_js: {
+          callback: (args) => {
+            console.log('EVAL', args.code);
+            eval(args.code);
+            // TODO check if new console errors; return them or 'success'
+            return 'success';
+          },
+          schema: {
+            type: 'function',
+            function: {
+              name: 'run_js',
+              strict: true,
+              description: 'Executes arbitrary JavaScript code in the current tab context.',
+              parameters: {
+                type: 'object',
+                properties: {
+                  code: {
+                    type: 'string',
+                  }
+                },
+                required: ['code'],
+              }
+            }
+          }
+        }
+      };
 
-      const client = new OpenAI({
-        apiKey: '',
-        dangerouslyAllowBrowser: true,
-      });
-
-      async function screenshot(el = document.documentElement, options = {}) {
-        if (!el) throw new Error("elementToBase64DataUrl: 'el' is required");
-
-        const canvas = await html2canvas(el, {
-          useCORS: true,
-          backgroundColor: null, // keep transparency if possible
-          scale: window.devicePixelRatio || 1,
-          ...options,
-        });
-
-        return canvas.toDataURL("image/png");
+      function getTools(names) {
+        if (!names) return Object.values(TOOLS).map(t => t.schema);
+        return Object.entries(TOOLS)
+          .filter(([key]) => names.includes(key))
+          .map(([, value]) => value);
       }
 
       function getDOM(root = document.documentElement) {
@@ -43,74 +60,88 @@
         return serializer.serializeToString(clone);
       }
 
-      async function llm(prompt) {
-        const SYSTEM_PROMPT = ``;
-        // const base64_url = await screenshot();
-
-        const fullPrompt = `
-        ## CURRENT DOM CONTENT
-
-        ${getDOM()}
-
-        ## USER PROMPT
-
-        ${prompt}
-        `;
-
-        const response = await client.responses.create({
-          model: 'gpt-5.2',
-          instructions: SYSTEM_PROMPT,
-          input: [{
-            'role': 'user',
-            'content': [
-              {
-                'type': 'input_text',
-                'text': fullPrompt,
-              },
-              // {
-              //   'type': 'input_image',
-              //   'image_url': base64_url,
-              //   'detail': 'low',
-              // }
-            ]
-          }],
-          reasoning: {
-            effort: 'low',
-            summary: 'auto',
-          },
-          tools: [
-            {
-              'type': 'custom',
-              'name': 'run_js',
-              'description': 'Executes arbitrary JavaScript code in the current tab context.',
-            }
-          ],
-        });
-
-        for (const item of response.output) {
-          if (item.type === 'custom_tool_call') {
-            if (item.name === 'run_js') {
-              console.log('EVAL', item.input);
-              eval(item.input);
-            }
-          }
-        }
-
-        console.log(JSON.stringify(response));
+      function dedent(text) {
+        return text;
       }
 
-      document.getElementById('testBtn').addEventListener('click', async (e) => {
-        const input = `
+      function getApiKey() {
+        return '';
+      }
+
+      async function getCompletion(body, apiKey = getApiKey(), baseURL = 'https://api.cerebras.ai/v1') {
+        console.log(`getCompletion:input:`, body);
+        const res = await fetch(baseURL + '/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(JSON.stringify(data));
+        console.log(`getCompletion:output:`, data);
+        return data;
+      }
+
+      async function handleTools(message) {
+        const toolMessages = [];
+        for (const toolCall of message.tool_calls ?? []) {
+          const fn = toolCall.function, args = JSON.parse(fn.arguments);
+          if (TOOLS[fn.name]) {
+            console.log('CALL', fn);
+            const output = TOOLS[fn.name].callback(args);
+            toolMessages.push({
+              role: 'tool',
+              tool_call_id: toolCall.id,
+              content: output,
+            })
+          }
+        }
+        return toolMessages;
+      }
+
+      async function agent(userPrompt) {
+        const systemMessage = {role: 'system', content: dedent(`
+          You are a helpful programming assistant.
+          Use the run_js tool to modify the page if the user asks you to.
+        `)};
+        const makeUserMessage = () => ({role: 'user', content: dedent(`
           ## CURRENT DOM CONTENT
 
-          <html lang="en"><head><title>Example Domain</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{background:#eee;width:60vw;margin:15vh auto;font-family:system-ui,sans-serif}h1{font-size:1.5em}div{opacity:0.8}a:link,a:visited{color:#348}</style></head><body><div><h1>Example Domain</h1><p>This domain is for use in documentation examples without needing permission. Avoid use in operations.</p><p><a href="https://iana.org/domains/example">Learn more</a></p></div>
-          </body></html>
+          ${getDOM()}
 
           ## USER PROMPT
 
-          add a "that was easy" button to the dom
-        `;
-        await llm(input);
+          ${userPrompt}
+        `)});
+
+        const messages = [];
+        while (true) {
+          const inputMessages = [systemMessage, makeUserMessage(), ...messages];
+          const response = await getCompletion({
+            model: 'gpt-oss-120b',
+            reasoning_effort: 'high',
+            messages: inputMessages,
+            tools: getTools(),
+          });
+          const message = response.choices[0].message;
+          messages.push(message);
+          const toolMessages = await handleTools(message);
+          toolMessages.forEach(msg => messages.push(msg));
+          if (toolMessages.length === 0) break;
+        }
+        return messages; // TODO this should be an iterator
+      }
+
+      const promptForm = document.getElementById('promptForm');
+      const promptInput = document.getElementById('promptInput');
+
+      promptForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+
+        const messages = await agent(promptInput.value.trim());
+        console.log(JSON.stringify(messages));
       });
     </script>
   </body>
